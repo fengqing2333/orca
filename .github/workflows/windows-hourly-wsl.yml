@@ -12,18 +12,24 @@ jobs:
       fail-fast: false
       matrix:
         case:
-          - reuse-claude
-          - usage-codex
-          - login-direct
-          - login-socks
           - login-missing
-          - signed-out-de
+          - divider-en
+          - divider-fr
+          - divider-es
+          - signed-out-en
+          - signed-out-es
           - signed-out-fr
-          - signed-out-ja
+          - usage-codex
     steps:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Write test fixture
+        shell: bash
+        run: |
+          cat >> frame.json <<'HOURLY_FIXTURE'
+          {"v":1,"type":"init","sessionId":"qa","buildId":"BUILDID","connection":{"state":"connected","reconnectAttempt":0,"lastConnectedAt":1,"lastInboundAt":1,"generation":0},"grants":{"rpc":{"maxPendingRequests":64,"maxSubscriptions":32},"native":["fault","rpcEnvelope","hostCatalogs","sessionPaneReturn","chatVisualFrame","externalLinkLong","relayedGroupRoute","connectorReturn","workspacePeerRoutes","native.alert.show","nativeLauncher","navigate","storage","externalLink","screencastBinary","haptics","externalNavigation","terminalKeyRail","sideStrip","native.clipboard.write","native.clipboard.read","native.media.pick","native.media.read","native.media.release","native.media.name","native.media.skipped","native.audio.start","native.audio.read","native.audio.stop","native.storage.read","native.pdf.view","native.document.view","native.file.share","native.video.save","native.image.act","native.speech.act","native.store.rows","native.a11y.announce","native.link.open","native.sharedagents.act","native.pairings.installations","native.alert.show","native.app.act"]},"route":{"pathname":"/h/qa-host/session/WORKTREE","params":{"name":"repo"},"trail":["/h/qa-host","/h/qa-host/session/WORKTREE?name=repo"]},"uiLocale":"LOCALE","pageRoutes":["/h/[hostId]","/h/[hostId]/agent-history/[worktreeId]","/h/[hostId]/tasks","/h/[hostId]/automations","/h/[hostId]/accounts","/h/[hostId]/mcp","/h/[hostId]/new-workspace","/h/[hostId]/files/[worktreeId]","/h/[hostId]/files/preview/[worktreeId]","/h/[hostId]/source-control/[worktreeId]","/h/[hostId]/review/[worktreeId]","/h/[hostId]/items/[worktreeId]","/h/[hostId]/group/[groupId]","/h/[hostId]/shared/[environmentId]","/h/[hostId]/shared/[environmentId]/[sessionId]","/h/[hostId]/session/[worktreeId]"],"host":{"id":"qa-host","name":"QA","endpoint":"ws://qa-host","lastConnected":1},"storage":{},"ownsHostArea":true}
+          HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
@@ -179,7 +185,7 @@ jobs:
           export ORCA_BACKGROUND_LAUNCH=1
           sink_log="evidence/${case_id}-sink.log"
           stop_path="qa-stop-${RANDOM}-${RANDOM}-${RANDOM}"
-          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -keyout usage-proxy.key -out usage-proxy.crt -days 1 -subj /CN=api.anthropic.com -addext subjectAltName=DNS:api.anthropic.com 2>/dev/null
+          MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -keyout usage-proxy.key -out usage-proxy.crt -days 1 -subj /CN=api.anthropic.com -addext subjectAltName=DNS:api.anthropic.com,DNS:api.kimi.com 2>/dev/null
           export NODE_EXTRA_CA_CERTS=$(cygpath -aw usage-proxy.crt)
           export QA_PIN=$(openssl x509 -in usage-proxy.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)
           export SSL_CERT_FILE="$NODE_EXTRA_CA_CERTS"
@@ -231,6 +237,7 @@ jobs:
           }
 
           const ALLOWED_GET_RELAY = new Map([
+            ['api.kimi.com','/usages'],
             ['api.anthropic.com', '/api/oauth/usage'],
             ['chatgpt.com', '/backend-api/wham/usage']
           ])
@@ -279,6 +286,10 @@ jobs:
                 return
               }
 
+              if(targetHost==='api.kimi.com'&&urlPath.endsWith('/usages')){
+                const k=(n,h)=>({used_ratio:n/100,reset_time:new Date(Date.now()+h*3600000).toISOString()})
+                res.writeHead(200,{'content-type':'application/json'});res.end(JSON.stringify({usages:{limit_5h:k(34,2),limit_7d:k(81,72),limit_month_total:k(52,288)}}));return
+              }
               const allowedPath = ALLOWED_GET_RELAY.get(targetHost)
               if (req.method !== 'GET' || urlPath !== allowedPath) {
                 log(`BLOCKED_HTTPS ${targetHost} ${req.method} ${urlPath}`)
@@ -499,7 +510,7 @@ jobs:
                   for (const target of targets.filter(target => target.type === 'page')) {
                     const connection = await connect(target.webSocketDebuggerUrl)
                     pages.push({
-                      send: connection.send,
+                      send: connection.send, on:connection.on,
                       evaluate: async (fn, arg) => {
                         const response = await connection.send('Runtime.evaluate', {
                           expression: `(${fn})(${JSON.stringify(arg) ?? 'undefined'})`,
@@ -850,6 +861,10 @@ jobs:
               const env = this.buildEnv()
               this.launchEnv = env
               const pathProof = this.proveStandinsInPath(env)
+              if(this.name==='login-missing'){
+                fs.renameSync(path.join(BIN_DIR,'codex.exe'),path.join(BIN_DIR,'absent.exe'))
+                if(spawnSync('where.exe',['codex'],{env}).status!==1)throw Error('Unexpected Codex')
+              }
               const args = [
                 `--user-data-dir=${this.userData}`,
                 `--remote-debugging-port=${CDP_PORT}`,
@@ -887,13 +902,13 @@ jobs:
                 const owner = spawnSync('powershell.exe', ['-NoProfile', '-Command', get], { encoding: 'utf8', timeout: 5000 })
                 const started = owner.stdout.trim()
                 if (!/^\d+$/.test(started)) throw new Error('Packaged app identity could not be read')
-                const wrapper = spawn('powershell.exe', ['-NoProfile', '-Command',
-                  `$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().Ticks -eq [long]'${started}') { $p.WaitForExit() }`
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+                const wrapper = spawn('powershell.exe', ['-NoProfile', '-Command',
+                  `$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().Ticks -eq [long]'${started}') { $p.WaitForExit() }`
                 ], { stdio: 'ignore', windowsHide: true })
                 const kill = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
                   `$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().Ticks -eq [long]'${started}') { $p.Kill(); $p.WaitForExit() }`
@@ -1259,15 +1274,15 @@ jobs:
               if (!env.child.kill()) throw new Error('Could not interrupt the owned app')
               result.crashExit = await exit
               await env.closeGracefully()
-              await env.launch('after')
-              const select = await env.rpc('accounts.select' + label, { accountId: survivingId })
-              result.selection = select
-              result.savedIds = select.accounts.map(account => account.id)
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+              await env.launch('after')
+              const select = await env.rpc('accounts.select' + label, { accountId: survivingId })
+              result.selection = select
+              result.savedIds = select.accounts.map(account => account.id)
               const terminal = await env.launchTerminalAgent(provider)
               const logPath = provider === 'claude' ? env.claudeLogPath : env.codexLogPath
               const started = await env.waitLogEvent(logPath, entry => entry.event === provider + '/start')
@@ -1557,15 +1572,15 @@ jobs:
               await env.rpc('agent.launch', {
                 agent: 'antigravity', surface: 'chat',
                 target: { kind: 'existing', worktree: 'path:' + env.repoDir },
-                prompt: { text: 'Resume after the interrupted selection', delivery: 'submit' }
-              })
-              const answer = await env.waitLogEvent(env.agyLogPath, entry =>
-                entry.event === 'session/prompt' && entry.promptPreview?.includes('Resume after the interrupted selection'), 12000)
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+                prompt: { text: 'Resume after the interrupted selection', delivery: 'submit' }
+              })
+              const answer = await env.waitLogEvent(env.agyLogPath, entry =>
+                entry.event === 'session/prompt' && entry.promptPreview?.includes('Resume after the interrupted selection'), 12000)
               result.answerAccount = answer.hit?.account
               result.pass = result.kill && result.vaultStillAtMarker && result.selected === 'b' &&
                 result.active === 'b' && result.answerAccount === 'b'
@@ -1827,7 +1842,7 @@ jobs:
           }
 
           async function runSignedOut(name) {
-            const lang = name.slice('signed-out-'.length)
+            const lang = name.split('-').at(-1),divider=name.startsWith('divider')
             const env = new CaseEnv(name)
             const result = { lang, pass: false }
             const labels = {
@@ -1840,18 +1855,24 @@ jobs:
               const statePath = path.join(env.userData, 'orca-data.json')
               const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
               state.settings.uiLanguage = 'en'
-              state.settings.automaticAccountSwitching = false
+              state.settings.automaticAccountSwitching = divider
               fs.writeFileSync(statePath, JSON.stringify(state))
-              await env.launch('signed-out')
-              await env.dismissPopups()
-              await env.page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.innerText==='Skip')?.click())
-              await sleep(600)
-              await env.page.evaluate(()=>[...document.querySelectorAll('*')].find(b=>b.children.length===0&&b.textContent==='main')?.click())
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+              await env.launch('signed-out')
+              const close=async()=>{for(let i=0;i<7;i++){
+                 await env.page.evaluate(()=>{for(const l of ['Keep Minimal','Got it','Skip','Not now','Close','Maybe later','Fermer','Cerrar','Ignorer','Omitir']){const b=[...document.querySelectorAll('button')].find(b=>b.innerText?.trim()===l||b.getAttribute('aria-label')===l);if(b)b.click()}})
+                 for(const type of ['keyDown','keyUp'])await env.page.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+                 await sleep(350)
+              }}
+              await close()
+              await env.dismissPopups()
+              await env.page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.innerText==='Skip')?.click())
+              await sleep(600)
+              await env.page.evaluate(()=>[...document.querySelectorAll('*')].find(b=>b.children.length===0&&b.textContent==='main')?.click())
               await sleep(1200)
               const response = await env.rpc('agent.launch', {
                 agent: 'codex', surface: 'chat',
@@ -1861,13 +1882,19 @@ jobs:
               })
               result.chat = (response.outcome ?? response).sessionId
               await sleep(1600)
+              if(divider)fs.writeFileSync(path.join(env.runDir,'limit.flag'),'A')
               await env.rpc('agent.send',{id:result.chat,text:'This login signed out now'})
+              if(divider)await env.waitLogEvent(path.join(env.runDir,'server.jsonl'),e=>e.account==='C'&&e.status===200,17000)
+              await close()
+              result.turns=readJsonl(path.join(env.runDir,'server.jsonl')).filter(x=>x.event==='input')
               await sleep(1200)
               await env.dismissPopups()
               result.initial=await env.page.evaluate(()=>document.body.innerText.slice(-650))
               await env.page.evaluate(uiLanguage=>window.api.settings.set({uiLanguage}),lang)
               await env.page.send('Page.reload')
               await sleep(3500)
+              await close()
+              await env.page.evaluate(()=>[...document.querySelectorAll('*')].find(b=>b.children.length===0&&b.textContent==='main')?.click())
               await sleep(900)
               result.reveal = await env.rpc('agentSession.reveal', { sessionId: result.chat }).catch(error => String(error))
               await sleep(3500)
@@ -1884,7 +1911,11 @@ jobs:
               }, labels[lang])
               result.screen=await env.page.evaluate(()=>document.body.innerText.slice(-900))
               result.observed = loc
-              result.pass = loc.lang.startsWith(lang) && loc.rows.some(line => line.length < 130)
+              const a='codex-'+(divider?'b':'a')+'@example.invalid',c='codex-c@example.invalid'
+              const text={en:a+' is signed out',fr:a+' est déconnecté',es:a+' tiene la sesión cerrada'}[lang]+(divider?{en:'. Switched to ',fr:'. Basculé sur ',es:'. Se cambió a '}[lang]+c:'')
+              result.desktop=await env.page.evaluate(x=>document.body.innerText.includes(x),text)
+              if(divider)result.phone=await phoneCheck(env,lang,text).catch(e=>({error:String(e)}))
+              result.pass=result.desktop&&(!divider||result.phone?.seen)
             } catch (error) {
               result.error = String(error.stack || error)
             } finally {
@@ -1905,6 +1936,7 @@ jobs:
               state.settings.statusBarUsageMode = 'verbose'
               fs.writeFileSync(statePath, JSON.stringify(state))
               fs.writeFileSync(path.join(env.runDir, 'usage-control.json'), JSON.stringify({ A: [79, 80], B: [99, 20] }))
+              const cred=path.join(env.homeDir,'.kimi-code/credentials');fs.mkdirSync(cred,{recursive:true});fs.writeFileSync(path.join(cred,'kimi-code.json'),JSON.stringify({access_token:'synthetic-kimi',refresh_token:'synthetic',expires_at:Math.floor(Date.now()/1000)+9e5}))
               await env.launch('usage')
               result.read = await env.page.evaluate(async () => {
                 await window.api.rateLimits.refresh(['codex'])
@@ -1983,6 +2015,21 @@ jobs:
               const reset=await find('[role=menuitem]','Use reset')
               if(reset){await env.page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].reverse().find(b=>b.innerText.includes('Use reset'))?.click());await sleep(500);result.confirm=await env.page.evaluate(()=>{const d=document.querySelector('[role=alertdialog],[role=dialog]');const b=[...d?.querySelectorAll('button')??[]].find(x=>/reset|use credit/i.test(x.innerText));b?.click();return d?.innerText});await sleep(1500)}
               result.spent=readJsonl(path.join(env.runDir,'server.jsonl')).filter(x=>x.event==='reset_credit')
+              const wire=path.join(env.runDir,'server.jsonl')
+              fs.writeFileSync(path.join(env.runDir,'slow'),'1')
+              await env.page.evaluate(()=>{window.pendingRead=window.api.rateLimits.fetchInactiveCodexAccounts(true);return true})
+              result.start=(await env.waitLogEvent(wire,e=>e.event==='reading-start',6500)).hit
+              result.pick=await env.page.evaluate(async()=>{await window.api.codexAccounts.select({accountId:'fake-acct-b',runtime:'host',wslDistro:null});return (await window.api.settings.get()).activeCodexManagedAccountId})
+              await sleep(5500)
+              result.end=(await env.waitLogEvent(wire,e=>e.event==='reading-end',1500)).hit
+              result.late=await env.page.evaluate(async()=>{const st=await window.api.rateLimits.get();return [(await window.api.settings.get()).activeCodexManagedAccountId,st.codex?.session?.usedPercent]})
+              await env.page.evaluate(()=>window.api.rateLimits.refresh(['kimi']))
+              await sleep(1300)
+              for(let i=0;i<3;i++)await escape()
+              await click(await find('[data-usage-trigger]'));await sleep(800)
+              result.menu=await env.page.evaluate(()=>document.querySelector('[role=menu]')?.innerText)
+              const kimi=await find('[data-slot="dropdown-menu-sub-trigger"]','Kimi')
+              if(kimi){await move(kimi);await sleep(1000);result.kimi=await env.page.evaluate(()=>[...document.querySelectorAll('[role=menu]')].at(-1)?.innerText)}
               result.pass = [[79,'emerald'],[80,'yellow'],[99,'yellow']]
                 .every(([width,tone]) => result.beforeBars.some(row => row.width === width+'%' && row.tone === tone)) &&
                 result.afterBars.some(row => row.width === '100%' && row.tone === 'red') &&
@@ -2062,6 +2109,11 @@ jobs:
               const handles = await env.getPtys()
               const replacement = handles.find(p => p.paneKey === original.paneKey && p.id !== original.ptyId)
               if (!replacement) throw new Error('Could not identify the newly switched terminal')
+          HOURLY_FIXTURE
+      - name: Write test fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'HOURLY_FIXTURE'
               result.host = env.proveTerminalHost()
               if (name === 'terminal-closed') {
                 await env.page.evaluate(id => window.api.pty.kill(id), replacement.id)
@@ -2127,11 +2179,6 @@ jobs:
               result.nextVisible = JSON.stringify(history).includes('Synthetic response on b to OPENCODE_NEXT')
               result.pass = result.removeWhileStarting && result.next?.account === 'b' && result.nextVisible
               async function viewClick(selector, label, domClick = false) {
-          HOURLY_FIXTURE
-      - name: Write test fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'HOURLY_FIXTURE'
                 const point = await env.page.evaluate(({selector,label,domClick}) => {
                   const el = [...document.querySelectorAll(selector)].find(node => node.getBoundingClientRect().width &&
                     (!label || node.textContent.trim().includes(label)))
@@ -2219,7 +2266,7 @@ jobs:
             server=(await import('node:http')).createServer((q,a)=>{r.probe=q.url==='/synthetic';a.end('ok')})
             await new Promise(resolve=>server.listen(9406,'127.0.0.1',resolve))
             await env.launch('login')
-            if(mode==='missing')fs.renameSync(path.join(BIN_DIR,'codex.exe'),path.join(BIN_DIR,'absent.exe'))
+
             const page=env.page
             await page.evaluate(()=>document.querySelector('button[aria-label="Settings"]')?.click())
             await sleep(1200)
@@ -2239,6 +2286,51 @@ jobs:
            return r
           }
 
+          async function phoneCheck(env,lang,needle){
+           const bundle=path.join(path.dirname(ORCA_BIN),'resources/app.asar.unpacked/out/mobile-web')
+           const mf=JSON.parse(fs.readFileSync(path.join(bundle,'manifest.json')))
+           const assets=new Map(mf.assets.map(a=>['/'+a.path,a]))
+           const {brotliDecompressSync}=await import('node:zlib')
+           const server=(await import('node:http')).createServer((q,s)=>{
+            const a=assets.get(q.url==='/'?'/index.html':q.url.split('?')[0])
+            if(!a)return s.writeHead(404).end()
+            const f=path.join(bundle,a.path)
+            s.writeHead(200,{'content-type':a.contentType});s.end(a.brotliByteLength===undefined?fs.readFileSync(f):brotliDecompressSync(fs.readFileSync(f+'.br')))
+           })
+           await new Promise(r=>server.listen(9410,'127.0.0.1',r))
+           const dir=path.join(env.runDir,'phone')
+           const child=spawn('C:/Program Files/Google/Chrome/Application/chrome.exe',['--headless=new','--disable-background-networking','--disable-sync','--no-first-run','--disable-gpu','--remote-debugging-port=9411','--user-data-dir='+dir,'--proxy-server=http://127.0.0.1:9402','about:blank'],{stdio:'ignore',windowsHide:true})
+           let p
+           try{
+            await sleep(2000)
+            const page=(await(await fetch('http://127.0.0.1:9411/json/list')).json()).find(t=>t.type==='page')
+            p=await connect(page.webSocketDebuggerUrl)
+            const app=env.page,store=new Map(),posts=new Map(),seq=new Map(),log=[]
+            const init=JSON.parse(fs.readFileSync('frame.json','utf8').replaceAll('WORKTREE',encodeURIComponent(env.worktreeId)).replace('BUILDID',mf.buildId).replace('LOCALE',lang))
+            const post=f=>p.send('Runtime.evaluate',{expression:'globalThis.orcaBridge.onmessage({data:'+JSON.stringify(JSON.stringify({v:init.v,...f}))+'})'}).catch(()=>{})
+            const native=f=>{const q=f.params??{};if(f.method==='native.store.rows'){const t=q.table??'cache';if(q.action==='read')return {values:(q.keys??[]).map(k=>store.get(t+k)??null),deferred:[]};for(const x of q.ops??[])x.value===null?store.delete(t+x.key):store.set(t+x.key,x.value);return {written:true}}if(f.method==='native.storage.read')return {value:null};if(f.method==='native.pairings.installations')return {installationIds:[]};if(f.method==='native.speech.act')return {status:'unsupported'};return {ok:true}}
+            await app.send('Runtime.enable');await app.send('Runtime.addBinding',{name:'__phoneEvent'})
+            app.on('Runtime.bindingCalled',e=>{if(e.name!=='__phoneEvent')return;const {id,r}=JSON.parse(e.payload),n=(seq.get(id)??0)+1;seq.set(id,n);posts.get(id)?.({type:'event',seq:n,payload:r.result})})
+            await p.send('Runtime.enable');await p.send('Runtime.addBinding',{name:'postShell'})
+            p.on('Runtime.bindingCalled',async e=>{
+              if(e.name!=='postShell')return
+              const f=JSON.parse(e.payload)
+              if(f.type==='ready')return post(init)
+              if(!['request','subscribe'].includes(f.type))return
+              log.push(f.method)
+              if(f.method.startsWith('native.'))return post({id:f.id,type:'reply',payload:{id:f.id,ok:true,result:native(f),_meta:{runtimeId:'qa'}}})
+              if(f.type==='request'){const x=await app.evaluate(a=>window.api.runtime.call(a),{method:f.method,params:f.params}).catch(()=>({ok:false}));return post({id:f.id,type:'reply',payload:{...x,id:f.id}})}
+              const key=lang+':'+f.id;posts.set(key,m=>post({...m,id:f.id}));await app.evaluate(({a,key})=>window.api.runtime.subscribe(a,r=>window.__phoneEvent(JSON.stringify({id:key,r}))).then(()=>1,e=>String(e)),{a:{method:f.method,params:f.params},key}).catch(()=>{})
+            })
+            await p.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
+            await p.send('Page.addScriptToEvaluateOnNewDocument',{source:'globalThis.orcaBridge={postMessage:j=>globalThis.postShell(j),onmessage:null}'})
+            await p.send('Page.navigate',{url:'http://127.0.0.1:9410/'})
+            await sleep(9500)
+            const text=(await p.send('Runtime.evaluate',{expression:'document.body.innerText',returnByValue:true})).result.value
+            return {seen:text.includes(needle),text:text.slice(-850),log:log.slice(-10)}
+           }finally{if(p){await p.send('Browser.close').catch(()=>{});p.close()}else child.kill();server.close()}
+          }
+
           const name = casesFilter[0]
           const result = name.startsWith('login-')?await login(name):name==='reuse-claude'?await runRefusalBound(name):name === 'three-codex' ? await runConcurrentCodex() :
             name === 'chat-provider-off' ? await runScopedSwitch() :
@@ -2250,7 +2342,7 @@ jobs:
             name === 'cli-add' ? await runAddAccounts() :
             name === 'opencode-removal' ? await runOpenCode() :
             name === 'usage-codex' ? await runUsage() :
-            name.startsWith('signed-out-') ? await runSignedOut(name) :
+            (name.startsWith('signed-out-')||name.startsWith('divider')) ? await runSignedOut(name) :
             (name.startsWith('refusals-') || name === 'reset-codex' || name.startsWith('early-')) ? await runRefusalBound(name) :
             name.startsWith('terminal-') ? await runTerminalHold(name) :
             name.startsWith('renewal-') ? await runRenewal(name) : await runRemoval()
@@ -2400,6 +2492,7 @@ jobs:
             { id: 'fake-acct-b', email: 'codex-b@example.invalid', provId: process.env.QA_CASE==='usage-codex'?'acct_fake_a':'acct_fake_b', label: 'Codex Account B' }
           ]
 
+          if(process.env.QA_CASE?.startsWith('divider'))codexDefs.push({id:'fake-acct-c',email:'codex-c@example.invalid',provId:'acct_fake_c',label:'Codex Account C'})
           const codexManagedAccounts = codexDefs.map(({ id, email, provId, label }, i) => {
             const managedHomePath = join(userData, 'codex-accounts', id, 'home')
             mkdirSync(managedHomePath, { recursive: true })
@@ -2668,7 +2761,7 @@ jobs:
            const start=text.includes('QA_BG_SERVER=') || text.includes('restart any you still need.')
            const limited=fs.existsSync(dir+'/limit.flag')&&fs.readFileSync(dir+'/limit.flag','utf8').trim().split(',').includes(account)
            const turnId=uuid()
-           const signedOut = process.env.QA_CASE?.startsWith('signed-out-') && account === 'A' && text.includes('signed out now')
+           const signedOut = (process.env.QA_CASE?.startsWith('divider') && account==='B') || process.env.QA_CASE?.startsWith('signed-out-') && account === 'A' && text.includes('signed out now')
            const status=limited||signedOut?'failed':'completed'
            const msg=signedOut?'Unauthorized':limited?'Usage limit reached':'Done'
            if(!stream){
@@ -2739,6 +2832,7 @@ jobs:
             if(['thread/start','thread/resume','thread/read'].includes(method))result={thread,model:'default',cwd:process.cwd(),approvalPolicy:'never',sandbox:{type:'dangerFullAccess'}}
             if(method==='thread/backgroundTerminals/list'&&server)result.data=[terminal]
             if(method==='account/rateLimits/read') {
+             if(fs.existsSync(dir+'/slow')&&account==='B'){log({event:'reading-start'});await new Promise(r=>setTimeout(r,4000));log({event:'reading-end'})}
              const config = path.join(dir, 'usage-control.json')
              const picked = fs.existsSync(config) ? JSON.parse(fs.readFileSync(config, 'utf8'))[account] : undefined
              const primary = picked?.[0] ?? (fs.existsSync(dir+'/limit.flag')&&fs.readFileSync(dir+'/limit.flag','utf8').includes(account)?100:5)
@@ -3991,7 +4085,7 @@ jobs:
         shell: bash
         run: |
           mkdir baseline
-          cp prepare.ps1 verify-asar.cjs execute.sh sink-proxy.mjs refuse.cs shim.cs cred-tool.cs cdp.mjs drive.mjs prepare-run.mjs protocol.mjs bg-web-server.mjs agy.mjs claude.mjs codex.mjs baseline/
+          cp frame.json prepare.ps1 verify-asar.cjs execute.sh sink-proxy.mjs refuse.cs shim.cs cred-tool.cs cdp.mjs drive.mjs prepare-run.mjs protocol.mjs bg-web-server.mjs agy.mjs claude.mjs codex.mjs baseline/
           cd baseline
           pwsh -NoProfile -Command './prepare.ps1 -Version 1.4.327 -Hosted; Get-Content evidence/app-env.txt' || exit
           bash execute.sh '${{ matrix.case }}'
