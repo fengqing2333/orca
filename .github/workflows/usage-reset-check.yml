@@ -1,0 +1,48 @@
+name: Usage reset check
+on:
+  push:
+    branches: [usage-reset-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+        part: [1, 2, 3, 4]
+    env:
+      ORCA_BACKGROUND_LAUNCH: '1'
+      ORCA_BUILD_OUTPUT_CACHE: '0'
+      ORCA_TELEMETRY_DISABLED: '1'
+      NEW: 41adbade21a8a5ca1b73455c686ae7dc04c52994
+      OLD: 4f816346f01766765b7f5898dac160e3fed0160a
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - run: |
+          echo "STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          cp -R usage-reset-check "$RUNNER_TEMP/check"
+          mkdir "$RUNNER_TEMP/results"
+          git fetch --quiet --depth=1 https://github.com/stablyai/orca.git $NEW
+          git checkout -q --detach $NEW
+          test "$(git rev-parse HEAD)" = $NEW
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          native-runtime: electron
+          cache-pnpm-store: 'false'
+          persist-native-cache: 'false'
+      - name: Prepare builds
+        run: bash "$RUNNER_TEMP/check/build.sh" $OLD $NEW
+      - name: Check chats at their limit
+        run: bash "$RUNNER_TEMP/check/protect.sh" ${{ matrix.part }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.os }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/results
+          retention-days: 2
