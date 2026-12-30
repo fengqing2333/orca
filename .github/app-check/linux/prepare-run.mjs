@@ -209,7 +209,8 @@ const bPaused = preset === 'a1'
 const codexDefs = [
   {
     id: 'fake-acct-a',
-    email: 'alexandra.featherstonehaugh-montgomery@engineering.example.test',
+    email:
+      'alexandra.featherstonehaugh-montgomery.platform@infrastructure.engineering.example.test',
     provId: 'acct_fake_a',
     label: undefined,
     workspaceLabel: 'Acme Codex',

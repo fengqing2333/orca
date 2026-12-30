@@ -117,6 +117,14 @@ if (mac) {
   })
 }
 
+// The programs open the browser with "open"; this one only writes the link down.
+if (mac) {
+  fs.writeFileSync(
+    path.join(bin, 'open'),
+    '#!/bin/bash\nprintf "%s\\n" "$*" >> "$QA_RUN/opened.log"\n',
+    { mode: 0o755 }
+  )
+}
 start(process.execPath, [
   path.join(S, 'limit-server.mjs'),
   String(MOCK),
@@ -193,6 +201,7 @@ const env = {
         LOGNAME: os.userInfo().username,
         SHELL: '/bin/zsh',
         TERM: 'xterm-256color',
+        BROWSER: path.join(bin, 'open'),
         TMPDIR: path.join(RUN, 'tmp'),
         PATH: [
           bin,

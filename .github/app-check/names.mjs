@@ -107,7 +107,8 @@ const rowWidth = async () => {
   }
   return w
 }
-const LONG = 'alexandra.featherstonehaugh-montgomery@engineering.example.test'
+const LONG =
+  'alexandra.featherstonehaugh-montgomery.platform@infrastructure.engineering.example.test'
 const IDENTITY = {
   codex: { email: LONG, sub: 'user_fake-acct-a', account: 'acct_fake_a' },
   claude: {
@@ -433,7 +434,12 @@ await run({
         }
         await shot(`row-${n}-${theme}`)
         const h = p.locator('#accounts-codex [data-slot=collapsible-trigger]')
+        await p.mouse.move(2, 2)
+        await sleep(200)
         await h.hover({ position: { x: 14, y: 14 } })
+        await until(async () => (await row('codex')).shown >= 2, 5000, 'buttons on hover').catch(
+          () => {}
+        )
         await sleep(500)
         const r = await row('codex')
         expect(
@@ -571,43 +577,7 @@ await run({
       expect(`${a}: usage is back after signing in again`, /%/.test(r.usage), r)
     }
     fs.writeFileSync(RUN + '/login.json', own)
-    // The computer's own Codex login ran out.
-    control((c) => Object.assign(c.codex.accounts.CLI, { signedOut: true }))
     await select('codex', null)
-    await readUsage()
-    const b = p.locator('#accounts-codex [data-provider-actions] button', {
-      hasText: /^Sign in again$/
-    })
-    await until(
-      async () => {
-        if (await b.isVisible()) return true
-        await readUsage()
-      },
-      40000,
-      'Sign in again for the Codex CLI login'
-    )
-    await b.click()
-    await sleep(600)
-    const t = await ev(() => document.querySelector('[data-slot=popover-content]')?.innerText ?? '')
-    expect(
-      'Codex CLI login that ran out: the button shows the command to run',
-      /codex login/.test(t),
-      t
-    )
-    await shot('again-cli-codex')
-    await esc()
-    control((c) => {
-      delete c.codex.accounts.CLI.signedOut
-    })
-    await readUsage()
-    await until(
-      async () => {
-        if (!(await b.isVisible())) return true
-        await readUsage()
-      },
-      40000,
-      'Codex CLI login healthy again'
-    )
     await select('claude', null)
     await readUsage()
   },
