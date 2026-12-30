@@ -514,8 +514,23 @@ await run({
       })
       if (process.platform === 'win32') spawnSync('taskkill', ['/F', '/IM', 'msedge.exe'])
       const finish = await login(a)
-      await b.click()
+      // Pressed by keyboard: the button goes away, so the focus must land on the provider's header.
+      await b.focus()
+      await p.keyboard.press('Enter')
       await sleep(1500)
+      const focus = await ev(() => {
+        const e = document.activeElement
+        return e?.dataset.slot === 'collapsible-trigger'
+          ? e.closest('[id^=accounts-]').id
+          : e === document.body
+            ? 'the page'
+            : (e?.ariaLabel ?? e?.tagName)
+      })
+      expect(
+        `${a}: "Sign in again" by keyboard leaves the focus on the provider's header`,
+        focus === 'accounts-' + a,
+        focus
+      )
       const go = p.locator(`#accounts-${a} button`, { hasText: /^Open browser$/ })
       if (await go.isVisible().catch(() => false)) await go.click()
       await finish()
