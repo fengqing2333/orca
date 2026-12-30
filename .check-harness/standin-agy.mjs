@@ -225,13 +225,20 @@ function formatResetSpec(cfg) {
   return cfg.limitResetText || '96h0m0s'
 }
 
+function isWorkerLimitPrompt(promptText) {
+  return (
+    promptText.includes('TRIGGER_WORKER_LIMIT') ||
+    (promptText.includes('Get your task from Orca') && promptText.includes('orchestration brief --dispatch'))
+  )
+}
+
 function shouldHitLimit(cfg, promptText, modelId) {
   const grp = modelQuotaGroup(modelId)
   if (Array.isArray(cfg.limitGroups) && !cfg.limitGroups.includes(grp)) return false
   if (cfg.limitAlways) return true
   if (typeof cfg.limitOnToken === 'string' && promptText.includes(cfg.limitOnToken)) return true
   if (Array.isArray(cfg.limitOnToken) && cfg.limitOnToken.some((tok) => promptText.includes(tok))) return true
-  if (cfg.limitOnTrigger && (promptText.includes('TRIGGER_LIMIT') || promptText.includes('TRIGGER_WORKER_LIMIT'))) return true
+  if (cfg.limitOnTrigger && (promptText.includes('TRIGGER_LIMIT') || isWorkerLimitPrompt(promptText))) return true
   return false
 }
 
@@ -468,7 +475,7 @@ if (!argv.includes('acp')) {
       lastUserInput: promptText
     })
 
-    if (hitLimit && owner === 'A' && promptText.includes('TRIGGER_WORKER_LIMIT')) {
+    if (hitLimit && owner === 'A' && isWorkerLimitPrompt(promptText)) {
       logEvent('terminal/worker_wait_gate', { conversationId })
       const gateFile = path.join(runDir, 'worker-fire-limit')
       const until = Date.now() + 25_000
