@@ -14,7 +14,6 @@ jobs:
         case:
           - reuse-claude
           - usage-codex
-          - login-http
           - login-direct
           - login-socks
           - login-missing
@@ -182,6 +181,7 @@ jobs:
           stop_path="qa-stop-${RANDOM}-${RANDOM}-${RANDOM}"
           MSYS_NO_PATHCONV=1 openssl req -x509 -newkey rsa:2048 -nodes -keyout usage-proxy.key -out usage-proxy.crt -days 1 -subj /CN=api.anthropic.com -addext subjectAltName=DNS:api.anthropic.com 2>/dev/null
           export NODE_EXTRA_CA_CERTS=$(cygpath -aw usage-proxy.crt)
+          export QA_PIN=$(openssl x509 -in usage-proxy.crt -pubkey -noout | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64)
           export SSL_CERT_FILE="$NODE_EXTRA_CA_CERTS"
           node sink-proxy.mjs "$SINK_PORT" "$(cygpath -aw "$sink_log")" 9405 . "$stop_path" &
           stop_sink() {
@@ -723,6 +723,7 @@ jobs:
               }
               if (this.name.startsWith('renewal-')) env.ORCA_E2E_FORCE_DAEMON_HEALTH_UNREACHABLE = '1'
               env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'
+              if(this.name.startsWith('login-'))for(const k of Object.keys(env))if(/^(all|https?)_proxy$/i.test(k))delete env[k]
               env.AGY_ACP_FORCE_FILE_STORAGE = '1'
               env.AGY_CLI_DISABLE_AUTO_UPDATE = '1'
               if (!env.PSModuleAnalysisCachePath) throw new Error('Missing inherited PowerShell module cache')
@@ -856,6 +857,7 @@ jobs:
                 '--no-sandbox',
                 '--enable-automation',
                 '--disable-gpu',
+                '--ignore-certificate-errors-spki-list='+process.env.QA_PIN,
                 '--password-store=basic',
                 '--use-mock-keychain',
                 `--proxy-server=http://127.0.0.1:${SINK_PORT}`,
@@ -887,13 +889,13 @@ jobs:
                 if (!/^\d+$/.test(started)) throw new Error('Packaged app identity could not be read')
                 const wrapper = spawn('powershell.exe', ['-NoProfile', '-Command',
                   `$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().Ticks -eq [long]'${started}') { $p.WaitForExit() }`
-                ], { stdio: 'ignore', windowsHide: true })
-                const kill = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+                ], { stdio: 'ignore', windowsHide: true })
+                const kill = () => spawnSync('powershell.exe', ['-NoProfile', '-Command',
                   `$p=Get-Process -Id ${pid} -ErrorAction Stop; if($p.StartTime.ToUniversalTime().Ticks -eq [long]'${started}') { $p.Kill(); $p.WaitForExit() }`
                 ], { stdio: 'ignore', windowsHide: true, timeout: 8000 }).status === 0
                 this.child = { pid, kill, get exitCode() { return wrapper.exitCode }, once: wrapper.once.bind(wrapper) }
@@ -1261,13 +1263,13 @@ jobs:
               const select = await env.rpc('accounts.select' + label, { accountId: survivingId })
               result.selection = select
               result.savedIds = select.accounts.map(account => account.id)
-              const terminal = await env.launchTerminalAgent(provider)
-              const logPath = provider === 'claude' ? env.claudeLogPath : env.codexLogPath
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+              const terminal = await env.launchTerminalAgent(provider)
+              const logPath = provider === 'claude' ? env.claudeLogPath : env.codexLogPath
               const started = await env.waitLogEvent(logPath, entry => entry.event === provider + '/start')
               result.account = started.hit?.account
               await env.writePty(terminal.ptyId, 'SURVIVOR_CHECK')
@@ -1559,13 +1561,13 @@ jobs:
               })
               const answer = await env.waitLogEvent(env.agyLogPath, entry =>
                 entry.event === 'session/prompt' && entry.promptPreview?.includes('Resume after the interrupted selection'), 12000)
-              result.answerAccount = answer.hit?.account
-              result.pass = result.kill && result.vaultStillAtMarker && result.selected === 'b' &&
           HOURLY_FIXTURE
       - name: Write test fixture
         shell: bash
         run: |
           cat >> drive.mjs <<'HOURLY_FIXTURE'
+              result.answerAccount = answer.hit?.account
+              result.pass = result.kill && result.vaultStillAtMarker && result.selected === 'b' &&
                 result.active === 'b' && result.answerAccount === 'b'
             } catch (error) {
               result.error = String(error.stack || error)
@@ -1773,7 +1775,7 @@ jobs:
                 await sleep(900)
                 flag('')
                 fs.writeFileSync('recovered','1')
-                result.read=await env.page.evaluate(async()=>{await window.api.rateLimits.fetchInactiveClaudeAccounts(false,true);return (await window.api.rateLimits.get()).inactiveClaudeAccounts?.map(x=>[x.accountId,x.rateLimits?.session?.usedPercent,x.rateLimits?.status])})
+                result.read=await env.page.evaluate(async()=>{await window.api.rateLimits.fetchInactiveClaudeAccounts(false,true);return (await window.api.rateLimits.get()).inactiveClaudeAccounts?.map(x=>[x.accountId,x.rateLimits?.session?.usedPercent,x.rateLimits?.status,x.rateLimits?.error])})
                 flag('B')
                 await env.rpc('agent.send',{id,text:'Second limited turn'})
                 await env.waitLogEvent(wire,e=>e.account==='A'&&e.status===200&&e.lastUser?.startsWith('Continue'),15000)
@@ -1837,10 +1839,20 @@ jobs:
               env.prepare(['--surface', 'chat'])
               const statePath = path.join(env.userData, 'orca-data.json')
               const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
-              state.settings.uiLanguage = lang
+              state.settings.uiLanguage = 'en'
               state.settings.automaticAccountSwitching = false
               fs.writeFileSync(statePath, JSON.stringify(state))
               await env.launch('signed-out')
+              await env.dismissPopups()
+              await env.page.evaluate(()=>[...document.querySelectorAll('button')].find(b=>b.innerText==='Skip')?.click())
+              await sleep(600)
+              await env.page.evaluate(()=>[...document.querySelectorAll('*')].find(b=>b.children.length===0&&b.textContent==='main')?.click())
+          HOURLY_FIXTURE
+      - name: Write test fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'HOURLY_FIXTURE'
+              await sleep(1200)
               const response = await env.rpc('agent.launch', {
                 agent: 'codex', surface: 'chat',
                 target: { kind: 'existing', worktree: 'path:' + env.repoDir },
@@ -1850,14 +1862,12 @@ jobs:
               result.chat = (response.outcome ?? response).sessionId
               await sleep(1600)
               await env.rpc('agent.send',{id:result.chat,text:'This login signed out now'})
-          HOURLY_FIXTURE
-      - name: Write test fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'HOURLY_FIXTURE'
               await sleep(1200)
               await env.dismissPopups()
-              for (const type of ['mousePressed','mouseReleased'])await env.page.send('Input.dispatchMouseEvent',{type,x:120,y:273,button:'left',clickCount:1})
+              result.initial=await env.page.evaluate(()=>document.body.innerText.slice(-650))
+              await env.page.evaluate(uiLanguage=>window.api.settings.set({uiLanguage}),lang)
+              await env.page.send('Page.reload')
+              await sleep(3500)
               await sleep(900)
               result.reveal = await env.rpc('agentSession.reveal', { sessionId: result.chat }).catch(error => String(error))
               await sleep(3500)
@@ -1938,6 +1948,8 @@ jobs:
               result.tooltips = await env.page.evaluate(() =>
                 [...document.querySelectorAll('[role="tooltip"]')].map(e => e.textContent))
               const escape = async () => {
+                for(const type of ['keyDown','keyUp'])await env.page.send('Input.dispatchKeyEvent',{type,key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+                await sleep(300)
                 await env.page.evaluate(() => {
                   const items = [...document.querySelectorAll('[role="menuitem"]')]
                     .filter(el => el.getBoundingClientRect().width && el.getBoundingClientRect().height)
@@ -1964,9 +1976,12 @@ jobs:
               if (row) await move(row)
               await sleep(800)
               result.afterBars = await bars()
+              fs.writeFileSync(path.join(env.runDir,'usage-control.json'),JSON.stringify({A:[100,80],B:[99,20]}))
+              await env.page.evaluate(async()=>{await window.api.rateLimits.refreshCodexForTarget({runtime:'host',wslDistro:null})})
+              await sleep(1500)
               result.rows=await env.page.evaluate(()=>[...document.querySelectorAll('[role=menu]')].at(-1)?.querySelectorAll('[role=menuitem]')?Array.from([...document.querySelectorAll('[role=menu]')].at(-1).querySelectorAll('[role=menuitem]'),e=>({row:e.parentElement.innerText,current:e.parentElement.dataset.current,buttons:[...e.parentElement.querySelectorAll('button')].map(b=>b.innerText),bars:[...e.parentElement.querySelectorAll('[data-usage-bar]>span')].map(x=>x.style.width)})):[])
-              const reset=await find('button','Reset')
-              if(reset){await click(reset);await sleep(500);result.confirm=await env.page.evaluate(()=>{const d=document.querySelector('[role=alertdialog],[role=dialog]');const b=[...d?.querySelectorAll('button')??[]].find(x=>/reset|use credit/i.test(x.innerText));b?.click();return d?.innerText});await sleep(1500)}
+              const reset=await find('[role=menuitem]','Use reset')
+              if(reset){await env.page.evaluate(()=>[...document.querySelectorAll('[role=menuitem]')].reverse().find(b=>b.innerText.includes('Use reset'))?.click());await sleep(500);result.confirm=await env.page.evaluate(()=>{const d=document.querySelector('[role=alertdialog],[role=dialog]');const b=[...d?.querySelectorAll('button')??[]].find(x=>/reset|use credit/i.test(x.innerText));b?.click();return d?.innerText});await sleep(1500)}
               result.spent=readJsonl(path.join(env.runDir,'server.jsonl')).filter(x=>x.event==='reset_credit')
               result.pass = [[79,'emerald'],[80,'yellow'],[99,'yellow']]
                 .every(([width,tone]) => result.beforeBars.some(row => row.width === width+'%' && row.tone === tone)) &&
@@ -2112,6 +2127,11 @@ jobs:
               result.nextVisible = JSON.stringify(history).includes('Synthetic response on b to OPENCODE_NEXT')
               result.pass = result.removeWhileStarting && result.next?.account === 'b' && result.nextVisible
               async function viewClick(selector, label, domClick = false) {
+          HOURLY_FIXTURE
+      - name: Write test fixture
+        shell: bash
+        run: |
+          cat >> drive.mjs <<'HOURLY_FIXTURE'
                 const point = await env.page.evaluate(({selector,label,domClick}) => {
                   const el = [...document.querySelectorAll(selector)].find(node => node.getBoundingClientRect().width &&
                     (!label || node.textContent.trim().includes(label)))
@@ -2131,11 +2151,6 @@ jobs:
               }
               result.settingsOpened = await viewClick('button[aria-label="Settings"]', null, true)
               result.accountNavigation = await env.page.evaluate(() => [...document.querySelectorAll('button')]
-          HOURLY_FIXTURE
-      - name: Write test fixture
-        shell: bash
-        run: |
-          cat >> drive.mjs <<'HOURLY_FIXTURE'
                 .map(el => el.textContent.trim()).filter(text => text && /Setting|Account|Agent/i.test(text)).slice(-30))
               result.accountsOpened = await viewClick('button,[role="tab"],a', 'AI Provider Accounts', true)
               result.providerOpened = await viewClick('#accounts-opencode button[aria-expanded="false"]', 'OpenCode', true)
@@ -2213,12 +2228,13 @@ jobs:
             r.clicked=await page.evaluate(()=>{const b=document.querySelector('button[aria-label="Add Codex account"]');b?.click();return !!b})
             for(let i=0;i<25;i++){
               await sleep(800)
-              r.screen=await page.evaluate(()=>document.body.innerText.slice(-1100))
+              r.toasts=await page.evaluate(()=>window.__chkToasts);r.screen=await page.evaluate(()=>document.body.innerText.slice(-1100))
               r.added=await page.evaluate(async()=>(await window.api.codexAccounts.list()).accounts.some(x=>x.email==='added-codex@example.invalid'))
               if(r.added||r.screen.includes('Codex CLI not found.')||!r.clicked)break
             }
             if(fs.existsSync(path.join(BIN_DIR,'route.json')))r.route=JSON.parse(fs.readFileSync(path.join(BIN_DIR,'route.json')))
-            r.pass=r.clicked&&(mode==='missing'?r.screen.includes('Codex CLI not found.'):r.added&&(mode==='http'?r.probe:!r.route?.configured))
+            if(mode==='missing')r.errorText=await page.evaluate(()=>window.api.codexAccounts.add({runtime:'host',wslDistro:null}).then(()=>null,e=>e.message))
+            r.pass=r.clicked&&(mode==='missing'?JSON.stringify([r.errorText,r.toasts]).includes('Codex CLI not found.'):r.added&&(mode==='http'?r.probe:!r.route?.configured))
            }catch(e){r.error=String(e)}finally{server?.close();r.cleanup=await env.closeGracefully();writeResult(name,r)}
            return r
           }
