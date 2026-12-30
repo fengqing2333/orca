@@ -419,6 +419,8 @@ await run({
         await size(w)
         await p.mouse.move(2, 2)
         await sleep(400)
+        // Taking the picture draws a frame, which is when the page measures its buttons again.
+        await shot(`row-${n}-${theme}`)
         const rest = {}
         for (const a of ['codex', 'claude']) {
           const r = (rest[a] = await row(a))
@@ -432,7 +434,6 @@ await run({
             r
           )
         }
-        await shot(`row-${n}-${theme}`)
         const h = p.locator('#accounts-codex [data-slot=collapsible-trigger]')
         await p.mouse.move(2, 2)
         await sleep(200)

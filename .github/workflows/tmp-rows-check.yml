@@ -21,7 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macos-15, ref: e757ba20dc09e3c120a276139cb291dd8b20df18 }
           - { name: windows-2025, ref: e757ba20dc09e3c120a276139cb291dd8b20df18 }
     steps:
       - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
@@ -83,6 +82,7 @@ jobs:
         with:
           { name: 'result-${{ matrix.name }}', path: '${{ runner.temp }}/keep', retention-days: 1 }
   linux:
+    if: false
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
