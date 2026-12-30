@@ -877,23 +877,25 @@ class AppCase {
 
   async stop() {
     if (this.inspector) {
-      await this.inspector.clearHold().catch(() => {})
+      await Promise.race([this.inspector.clearHold().catch(() => {}), sleep(1500)])
       this.inspector.close()
       this.inspector = null
     }
     if (this.browser) {
-      try {
-        const s = await this.browser.newBrowserCDPSession()
-        await s.send('Browser.close').catch(() => {})
-      } catch {}
+      const b = this.browser
       this.browser = null
       this.page = null
+      try {
+        const s = await Promise.race([b.newBrowserCDPSession(), sleep(2000).then(() => null)])
+        if (s) await Promise.race([s.send('Browser.close').catch(() => {}), sleep(2500)])
+      } catch {}
+      await Promise.race([b.close().catch(() => {}), sleep(1500)])
     }
     if (this.child && this.child.exitCode === null && !this.child.signalCode) {
-      for (let i = 0; i < 60 && this.child.exitCode === null && !this.child.signalCode; i++) await sleep(100)
+      for (let i = 0; i < 50 && this.child.exitCode === null && !this.child.signalCode; i++) await sleep(100)
       if (this.child.exitCode === null && !this.child.signalCode) {
         try {
-          if (IS_WIN) spawnSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { stdio: 'ignore' })
+          if (IS_WIN) spawnSync('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 })
           else this.child.kill('SIGKILL')
         } catch {}
       }
@@ -902,14 +904,14 @@ class AppCase {
     const hostInfo = inspectLiveTerminalHost(this.userData)
     for (const h of hostInfo.live) {
       try {
-        if (IS_WIN) spawnSync('taskkill', ['/PID', String(h.pid), '/T', '/F'], { stdio: 'ignore' })
+        if (IS_WIN) spawnSync('taskkill', ['/PID', String(h.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 })
         else process.kill(h.pid, 'SIGTERM')
       } catch {}
     }
     for (const p of [this.sinkProc, this.xvfbProc, this.mockProc, this.dbusProc]) {
       if (p && p.exitCode === null) {
         try {
-          if (IS_WIN) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore' })
+          if (IS_WIN) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { stdio: 'ignore', timeout: 5000 })
           else p.kill('SIGTERM')
         } catch {}
       }
@@ -920,7 +922,9 @@ class AppCase {
       [this.appLogPath, 'app.log'],
       [this.sinkLogPath, 'sink.log']
     ]) {
-      if (fs.existsSync(src)) fs.copyFileSync(src, path.join(OUT_DIR, `${this.caseId}-${suffix}`))
+      try {
+        if (fs.existsSync(src)) fs.copyFileSync(src, path.join(OUT_DIR, `${this.caseId}-${suffix}`))
+      } catch {}
     }
   }
 }
@@ -1393,7 +1397,7 @@ async function runCase4(tag) {
       await app.launch()
       app.writeScenario(baseScenario())
       await app.addRepo()
-      await app.seedAccounts({ refreshTags: IS_LINUX ? ['b', 'a'] : ['b', 'c', 'a'], initialSelect: 'a' })
+      const ids = await app.seedAccounts({ refreshTags: IS_LINUX ? ['b', 'a'] : ['b', 'c', 'a'], initialSelect: 'a' })
 
       const launched = await app.rpc('agent.launch', {
         agent: 'antigravity',
@@ -1407,12 +1411,11 @@ async function runCase4(tag) {
       await app.waitAgyEvent((e) => e.event === 'session/reply' && e.account === 'A', 25_000, 0, 'chat init reply A')
       await sleep(600)
 
-      // Hold read for 5s so person's own message in between clearly completes BEFORE holdEnd!
+      // Hold read for 5s; after A hits limit, chat defers immediately on busy and releases the chat turn queue so person's message begins immediately (identical to main).
       const hold = await app.startHeldRead({ id: caseId, holdMs: 5000 })
       const beforeLimit = app.readAgyEvents().length
       await app.rpc('agent.send', { id: sessionId, text: 'TRIGGER_LIMIT_A check chat' }, true)
       const { hit: refusal } = await app.waitAgyEvent((e) => e.event === 'session/quota_refusal' && e.account === 'A', 15_000, beforeLimit, 'chat quota refusal A')
-      // Give the switch attempt 400ms to hit busy and defer (without blocking chat turn queue)
       await sleep(400)
       const personSentAt = Date.now()
       const afterRefusalIdx = app.readAgyEvents().length
@@ -1425,11 +1428,20 @@ async function runCase4(tag) {
       )
       const { hit: holdEnd } = await app.inspector.waitEvent((e) => e.event === 'readHoldEnd' && e.id === caseId, 15_000, 0, 'readHoldEnd')
       if (hold.listPromise) await hold.listPromise
+      const state = await app.getAccountState()
+      const selectedAfter = Object.entries(ids).find(([, v]) => v === state.list.selectedAccountId)?.[0] || state.list.selectedAccountId
 
+      const evsAfterPerson = app.readAgyEvents().slice(afterRefusalIdx)
+      const turnStartEv = evsAfterPerson.find((e) => e.t >= personSentAt - 50 && (e.event === 'version' || e.event === 'session/prompt'))
+      const busyBeforeEnd = app.inspector.events.some(
+        (e) => ((e.event === 'autoBlock' && e.block === 'busy') || e.event === 'busyDefer') && e.t >= hold.holdStart.t && e.t < holdEnd.t
+      )
+      const turnStartWaitMs = turnStartEv ? turnStartEv.t - personSentAt : null
+      const turnStartedBeforeHoldEnd = Boolean(turnStartEv && turnStartEv.t < holdEnd.t && turnStartWaitMs < 2000)
       const personWaitMs = personReply.t - personSentAt
       const repliedBeforeHoldEnd = personReply.t < holdEnd.t
       const overlap = refusal.t >= hold.holdStart.t && refusal.t < holdEnd.t
-      const passed = Boolean(overlap && repliedBeforeHoldEnd && personWaitMs < 3000)
+      const passed = Boolean(overlap && busyBeforeEnd && turnStartedBeforeHoldEnd && personReply && selectedAfter === 'a')
 
       const res = {
         caseId,
@@ -1437,17 +1449,21 @@ async function runCase4(tag) {
         passed,
         trigger: hold.trigger,
         overlap,
+        busyBeforeEnd,
         holdStartT: hold.holdStart.t,
         refusalT: refusal.t,
         personSentAt,
+        turnStartT: turnStartEv?.t ?? null,
+        turnStartWaitMs,
+        turnStartedBeforeHoldEnd,
         personReplyT: personReply.t,
         holdEndT: holdEnd.t,
         personWaitMs,
         repliedBeforeHoldEnd,
-        headroomBeforeHoldEndMs: holdEnd.t - personReply.t
+        selectedAfter
       }
       fs.writeFileSync(path.join(OUT_DIR, `${caseId}.json`), JSON.stringify(res, null, 2))
-      log(`[${caseId}] passed=${passed} personWaitMs=${personWaitMs} repliedBeforeHoldEnd=${repliedBeforeHoldEnd} headroomMs=${res.headroomBeforeHoldEndMs}`)
+      log(`[${caseId}] passed=${passed} busy=${busyBeforeEnd} turnStartWaitMs=${turnStartWaitMs} personWaitMs=${personWaitMs} selected=${selectedAfter}`)
       return res
     } finally {
       await app.stop()
