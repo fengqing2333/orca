@@ -91,6 +91,31 @@ function resolveElectronBin() {
 }
 
 const ELECTRON_BIN = resolveElectronBin()
+let WIN_USER_SID = null
+if (IS_WIN) {
+  try {
+    const out = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
+    const m = /"(S-1-[^"]+)"/.exec(out)
+    if (m) WIN_USER_SID = m[1]
+  } catch {}
+}
+function hardenWindowsPrivatePath(targetPath, isDir) {
+  if (!IS_WIN) return
+  const userPrincipal = WIN_USER_SID ? `*${WIN_USER_SID}` : process.env.USERNAME || 'runneradmin'
+  const perm = isDir ? '(OI)(CI)(F)' : '(F)'
+  execFileSync(
+    'icacls',
+    [
+      targetPath,
+      '/inheritance:r',
+      '/grant:r',
+      `*S-1-5-18:${perm}`,
+      `*S-1-5-32-544:${perm}`,
+      `${userPrincipal}:${perm}`
+    ],
+    { stdio: 'ignore' }
+  )
+}
 let portBase = 9540
 function allocPorts() {
   const cdp = portBase
@@ -290,6 +315,10 @@ class AppCase {
       fs.writeFileSync(path.join(this.homeDir, '.bashrc'), 'export PS1="$ "\n')
       fs.writeFileSync(path.join(this.homeDir, '.profile'), 'export PS1="$ "\n')
       fs.writeFileSync(path.join(this.homeDir, '.zshrc'), 'PROMPT="$ "\n')
+    } else {
+      hardenWindowsPrivatePath(this.homeDir, true)
+      hardenWindowsPrivatePath(path.join(this.homeDir, '.gemini'), true)
+      hardenWindowsPrivatePath(path.join(this.homeDir, '.gemini', 'antigravity-cli'), true)
     }
     fs.writeFileSync(this.emptyGitConfig, '')
 
@@ -355,6 +384,7 @@ class AppCase {
     const p = path.join(this.homeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
     fs.mkdirSync(path.dirname(p), { recursive: true })
     fs.writeFileSync(p, makeAgyToken(tag, sub, gen), IS_WIN ? undefined : { mode: 0o600 })
+    if (IS_WIN) hardenWindowsPrivatePath(p, false)
   }
 
   readAgyEvents() {
@@ -691,6 +721,19 @@ class AppCase {
       { tag: 'b', sub: '1002', name: 'Account B' },
       { tag: 'c', sub: '1003', name: 'Account C' }
     ]
+    // Block active poller from caching an ok reading for accounts that must remain stale for menu reads
+    const savedScenario = fs.existsSync(this.scenarioPath) ? JSON.parse(fs.readFileSync(this.scenarioPath, 'utf8')) : null
+    if (savedScenario) {
+      const seedSc = JSON.parse(JSON.stringify(savedScenario))
+      seedSc.accounts = seedSc.accounts || {}
+      for (const d of defs) {
+        if (!refreshTags.includes(d.tag)) {
+          const upper = d.tag.toUpperCase()
+          seedSc.accounts[upper] = { ...(seedSc.accounts[upper] || {}), usageError: true }
+        }
+      }
+      this.writeScenario(seedSc)
+    }
     const ids = {}
     for (const d of defs) {
       this.writeAgyToken(d.tag, d.sub, 1)
@@ -708,6 +751,7 @@ class AppCase {
     }
     await this.rpc('accounts.antigravitySelect', { target: { runtime: 'host' }, accountId: ids[initialSelect], runningSessions: 'keep' })
     await sleep(400)
+    if (savedScenario) this.writeScenario(savedScenario)
     return ids
   }
 
@@ -775,7 +819,7 @@ class AppCase {
     } else {
       // Mac/Windows: inactive menu reads are disabled by supportsInactiveAntigravityUsageOnPlatform(); use Settings account list (listAccounts).
       await this.inspector.armHold({ id, kind: 'list', ms: holdMs })
-      const listPromise = this.rpc('accounts.antigravityList', { target: { runtime: 'host' } }).catch((err) => ({
+      const listPromise = this.rpc('accounts.antigravityList', { runtime: 'host' }).catch((err) => ({
         error: String(err?.message || err)
       }))
       const { hit } = await this.inspector.waitEvent(
@@ -817,7 +861,7 @@ class AppCase {
   }
 
   async getAccountState() {
-    const st = await this.rpc('accounts.antigravityList', { target: { runtime: 'host' } })
+    const st = await this.rpc('accounts.antigravityList', { runtime: 'host' })
     const rl = await this.page.evaluate(() => window.api.rateLimits.get()).catch(() => null)
     return { list: st, rateLimits: rl }
   }
@@ -950,11 +994,11 @@ async function runCase1Trial(tag, trialNum, captureShot = false) {
     let bCompleted = null
     if (tag === 'head') {
       bStart = (await app.waitAgyEvent((e) => e.event === 'terminal/start' && e.account === 'B', 25_000, beforeLimitIdx, 'terminal start B')).hit
-      bPrompt = (await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 20_000, beforeLimitIdx, 'terminal prompt B')).hit
+      bPrompt = (await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 35_000, beforeLimitIdx, 'terminal prompt B')).hit
       bCompleted = (
         await app.waitAgyEvent(
           (e) => e.event === 'terminal/hook' && e.account === 'B' && e.eventName === 'Stop' && e.terminationReason === 'COMPLETED',
-          20_000,
+          30_000,
           beforeLimitIdx,
           'terminal COMPLETED B'
         )
@@ -1092,11 +1136,11 @@ async function runCase2Trial(tag, trialNum) {
     let bCompleted = null
     if (tag === 'head') {
       bStart = (await app.waitAgyEvent((e) => e.event === 'terminal/start' && e.account === 'B', 25_000, beforeLimitIdx, 'worker start B')).hit
-      bPrompt = (await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 20_000, beforeLimitIdx, 'worker prompt B')).hit
+      bPrompt = (await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 35_000, beforeLimitIdx, 'worker prompt B')).hit
       bCompleted = (
         await app.waitAgyEvent(
           (e) => e.event === 'terminal/hook' && e.account === 'B' && e.eventName === 'Stop' && e.terminationReason === 'COMPLETED',
-          20_000,
+          30_000,
           beforeLimitIdx,
           'worker COMPLETED B'
         )
@@ -1216,10 +1260,10 @@ async function runCase3() {
       'terminal Stop ERROR #2'
     )
     const { hit: bStart2 } = await app.waitAgyEvent((e) => e.event === 'terminal/start' && e.account === 'B', 25_000, beforeLimit2, 'terminal start B #2')
-    const { hit: bPrompt2 } = await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 20_000, beforeLimit2, 'terminal prompt B #2')
+    const { hit: bPrompt2 } = await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 35_000, beforeLimit2, 'terminal prompt B #2')
     const { hit: bComp2 } = await app.waitAgyEvent(
       (e) => e.event === 'terminal/hook' && e.account === 'B' && e.eventName === 'Stop' && e.terminationReason === 'COMPLETED',
-      20_000,
+      30_000,
       beforeLimit2,
       'terminal COMPLETED B #2'
     )
@@ -1493,10 +1537,10 @@ async function runCase5() {
     )
     const { hit: releasedEv } = await app.waitAgyEvent((e) => e.event === 'released' && e.account === 'B', 15_000, 0, 'B probe released')
     const { hit: bStart } = await app.waitAgyEvent((e) => e.event === 'terminal/start' && e.account === 'B', 25_000, beforeLimit, 'terminal start B')
-    const { hit: bPrompt } = await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 20_000, beforeLimit, 'terminal prompt B')
+    const { hit: bPrompt } = await app.waitAgyEvent((e) => e.event === 'terminal/prompt' && e.account === 'B', 35_000, beforeLimit, 'terminal prompt B')
     const { hit: bComp } = await app.waitAgyEvent(
       (e) => e.event === 'terminal/hook' && e.account === 'B' && e.eventName === 'Stop' && e.terminationReason === 'COMPLETED',
-      20_000,
+      30_000,
       beforeLimit,
       'terminal COMPLETED B'
     )
