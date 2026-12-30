@@ -1,0 +1,148 @@
+name: temporary rows check
+on:
+  push:
+    branches: [tmp/hosted-rows-check]
+permissions:
+  contents: read
+  actions: read
+env:
+  ORCA_BACKGROUND_LAUNCH: '1'
+  BUILD_RUN: ''
+defaults:
+  run:
+    shell: bash
+jobs:
+  desktop:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.name }}
+    timeout-minutes: 60
+    env: { APP_COMMIT: '${{ matrix.ref }}' }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos-15, ref: d0d143ed87d4f00878d236dab95ef7193fab6452 }
+          - { name: windows-2025, ref: d0d143ed87d4f00878d236dab95ef7193fab6452 }
+    steps:
+      - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: cp -r .github/app-check "$RUNNER_TEMP/app-check"
+      - uses: actions/checkout@v6
+        with: { ref: '${{ matrix.ref }}', persist-credentials: false }
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          restore-xterm-build: 'true'
+          native-runtime: electron
+          persist-native-cache: 'false'
+      - if: env.BUILD_RUN == ''
+        run: pnpm run build:cli && pnpm run build:electron-vite
+      - if: env.BUILD_RUN == ''
+        uses: actions/upload-artifact@v7
+        with:
+          {
+            name: 'out-${{ matrix.name }}',
+            path: out/,
+            include-hidden-files: true,
+            retention-days: 1
+          }
+      - if: env.BUILD_RUN != ''
+        uses: actions/download-artifact@v8
+        with:
+          {
+            name: 'out-${{ matrix.name }}',
+            path: out/,
+            run-id: '${{ env.BUILD_RUN }}',
+            github-token: '${{ github.token }}'
+          }
+      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
+      - if: runner.os == 'macOS'
+        run: swiftc "$RUNNER_TEMP/app-check/prompts.swift" -o "$RUNNER_TEMP/prompts" && echo /opt/homebrew/opt/openssl@3/bin >> "$GITHUB_PATH"
+      - name: Hook program where a release has it
+        if: runner.os == 'Windows'
+        run: |
+          node config/scripts/native-build/windows/build-windows-agent-hook.mjs
+          mkdir -p node_modules/electron/dist/resources/bin && cp native/windows-agent-hook/.build/orca-agent-hook.exe node_modules/electron/dist/resources/bin/
+      - name: Close the network and block the credential store
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-Content native/windows-security/index.js "`nfor (const n of ['readGenericCredential','writeGenericCredential','compareAndWriteGenericCredential']) module.exports[n] = () => { require('node:fs').appendFileSync(process.env.QA_CREDENTIAL_LOG, n + '\n'); throw new Error('blocked for this check') }"
+          Set-NetFirewallProfile -All -Enabled True
+          $programs = @((Get-Command node).Source, "$PWD\node_modules\electron\dist\electron.exe", "$env:RUNNER_TEMP\out\names\bin\claude.exe", "$env:RUNNER_TEMP\out\names\bin\claude.exe")
+          $programs += Get-ChildItem "$env:RUNNER_TEMP\agents" -Recurse -Filter *.exe | ForEach-Object FullName
+          $programs += Get-ChildItem 'C:\Program Files (x86)\Microsoft\Edge\Application','C:\Program Files\Google\Chrome\Application','C:\Program Files\Mozilla Firefox' -Filter *.exe -ErrorAction SilentlyContinue | ForEach-Object FullName
+          $programs += "$PWD\node_modules\electron\dist\resources\bin\orca-agent-hook.exe"
+          foreach ($p in $programs) { New-NetFirewallRule -DisplayName "app check" -Direction Outbound -Action Block -Program $p -RemoteAddress '0.0.0.1-126.255.255.255','128.0.0.0-255.255.255.254','2000::/3' | Out-Null }
+          "$($programs.Count) programs may only reach this machine"
+      - run: node "$RUNNER_TEMP/app-check/cross.mjs" names
+      - if: always()
+        run: mkdir -p "$RUNNER_TEMP/keep"; cd "$RUNNER_TEMP/out/names" && cp -r shots *.txt *.log *.jsonl "$RUNNER_TEMP/keep/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          { name: 'result-${{ matrix.name }}', path: '${{ runner.temp }}/keep', retention-days: 1 }
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: { APP_COMMIT: '${{ matrix.ref }}' }
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {
+              name: linux-new,
+              ref: d0d143ed87d4f00878d236dab95ef7193fab6452,
+              today: '',
+              cases: rows again beside add
+            }
+          - {
+              name: linux-today,
+              ref: 147f99791d37110209238bca5e2d78ae9ce01f20,
+              today: '1',
+              cases: rows again
+            }
+    steps:
+      - run: git config --global checkout.workers 0 && git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false }
+      - run: cp -r .github/app-check "$RUNNER_TEMP/app-check"
+      - uses: actions/checkout@v6
+        with: { ref: '${{ matrix.ref }}', persist-credentials: false }
+      - run: bash .github/scripts/install-ubuntu-apt-packages.sh xvfb dbus gnome-keyring libsecret-tools libglib2.0-bin
+      - uses: ./.github/actions/install-node-dependencies
+        with:
+          restore-xterm-build: 'true'
+          native-runtime: electron
+          persist-native-cache: 'false'
+      - if: env.BUILD_RUN == ''
+        run: pnpm run build:cli && pnpm run build:electron-vite
+      - if: env.BUILD_RUN == ''
+        uses: actions/upload-artifact@v7
+        with:
+          {
+            name: 'out-${{ matrix.name }}',
+            path: out/,
+            include-hidden-files: true,
+            retention-days: 1
+          }
+      - if: env.BUILD_RUN != ''
+        uses: actions/download-artifact@v8
+        with:
+          {
+            name: 'out-${{ matrix.name }}',
+            path: out/,
+            run-id: '${{ env.BUILD_RUN }}',
+            github-token: '${{ github.token }}'
+          }
+      - run: npm install --no-fund --no-audit --prefix "$RUNNER_TEMP/agents" @anthropic-ai/claude-code@2.1.354 @openai/codex@0.177.3
+      - run: |
+          export OUT=$RUNNER_TEMP/out B=$RUNNER_TEMP/agents/node_modules/.bin; mkdir -p $OUT
+          sudo unshare --net bash -c "ip link set lo up; exec setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups env -u CI -u GITHUB_ACTIONS HOME=$HOME PATH=$PATH OUT=$OUT TODAY=${{ matrix.today }} CASES='${{ matrix.cases }}' WT=$PWD CLAUDE_BIN=$(realpath $B/claude) CODEX_BIN=$(realpath $B/codex) APP_COMMIT=$APP_COMMIT bash $RUNNER_TEMP/app-check/linux/case.sh"
+      - if: always()
+        run: mkdir -p "$RUNNER_TEMP/keep"; cd "$RUNNER_TEMP/out/names" && cp -r shots *.txt *.log *.jsonl "$RUNNER_TEMP/keep/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          { name: 'result-${{ matrix.name }}', path: '${{ runner.temp }}/keep', retention-days: 1 }
